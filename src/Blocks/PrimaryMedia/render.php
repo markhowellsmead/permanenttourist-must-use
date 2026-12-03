@@ -123,6 +123,10 @@ if (!empty($video_url = get_post_meta($post_id, 'video_ref', true))) {
 			$alt
 		);
 
+		// The <img> is built here rather than with wp_get_attachment_image(),
+		// so Media Focus Point doesn't see it: add the image's focus point.
+		$image = MediaPackage::withObjectPosition($image, MediaPackage::focusPoint((int) $thumbnail_id));
+
 		// Weirdness when placing this block in a post list on a page
 		// This ensures the correct link being set
 		if (is_singular(get_post_type(get_the_ID()))) {
