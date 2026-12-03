@@ -219,6 +219,7 @@ class Flickr
 			'align' => '',
 			'caption' => '',
 			'title' => '',
+			'label' => '',
 			'tags' => '',
 			'number' => null,
 		), $atts);
@@ -559,6 +560,7 @@ class Flickr
 				'post_mime_type' => $filetype['type'],
 				'post_title' => sanitize_text_field($atts['title'] ?: pathinfo($file_path, PATHINFO_FILENAME)),
 				'post_content' => sanitize_text_field($atts['caption']),
+				'post_excerpt' => sanitize_text_field($this->captionText($atts)),
 				'post_status' => 'inherit',
 			], $file_path, $post_id, true);
 
@@ -605,9 +607,26 @@ class Flickr
 		]);
 	}
 
+	/**
+	 * The text to show under the image: the shortcode's caption, label or
+	 * title, whichever is the first to be set.
+	 */
+	private function captionText(array $atts)
+	{
+		foreach (['caption', 'label', 'title'] as $key) {
+			$text = trim(wp_strip_all_tags((string) ($atts[$key] ?? '')));
+
+			if ($text !== '') {
+				return $text;
+			}
+		}
+
+		return '';
+	}
+
 	private function createImageBlock($attachment_id, $image_url, array $atts)
 	{
-		$alt = esc_attr($atts['caption']);
+		$caption_text = $this->captionText($atts);
 		$figure_class = 'wp-block-image';
 
 		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
@@ -615,14 +634,14 @@ class Flickr
 		}
 
 		$figure_class .= ' size-full';
-		$caption = !empty($atts['caption'])
-			? '<figcaption class="wp-element-caption">' . esc_html($atts['caption']) . '</figcaption>'
+		$caption = $caption_text !== ''
+			? '<figcaption class="wp-element-caption">' . esc_html($caption_text) . '</figcaption>'
 			: '';
 		$html = sprintf(
 			'<figure class="%1$s"><a href="%2$s"><img src="%2$s" alt="%3$s" class="wp-image-%4$d"/></a>%5$s</figure>',
 			$figure_class,
 			esc_url($image_url),
-			$alt,
+			esc_attr($caption_text),
 			$attachment_id,
 			$caption
 		);
@@ -631,7 +650,7 @@ class Flickr
 			'sizeSlug' => 'full',
 			'linkDestination' => 'media',
 			'href' => esc_url($image_url),
-			'alt' => $atts['caption'],
+			'alt' => $caption_text,
 		];
 
 		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
