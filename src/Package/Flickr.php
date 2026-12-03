@@ -2,8 +2,11 @@
 
 namespace PT\MustUse\Package;
 
+use FilesystemIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use WP_Error;
+use WP_REST_Request;
 
 class Flickr
 {
@@ -12,6 +15,8 @@ class Flickr
 	{
 		add_shortcode('pt_flickr', [$this, 'shortcode']);
 		add_action('save_post', [$this, 'clearTransients'], 10, 2);
+		add_action('rest_api_init', [$this, 'registerRestRoute']);
+		add_action('wp_enqueue_scripts', [$this, 'enqueueFrontendScript']);
 	}
 
 	private function normaliseAtts($atts)
@@ -29,7 +34,101 @@ class Flickr
 
 	private function transientKey(array $atts)
 	{
-		return 'pt_flickr_' . md5(json_encode($atts));
+		return 'pt_flickr_v2_' . md5(json_encode($atts));
+	}
+
+	public function registerRestRoute()
+	{
+		register_rest_route('mhm/v1', '/flickr/convert', [
+			'methods' => 'POST',
+			'callback' => [$this, 'restConvertShortcode'],
+			'permission_callback' => function (WP_REST_Request $request) {
+				$post_id = absint($request->get_param('post_id'));
+
+				return $post_id
+					&& current_user_can('edit_post', $post_id)
+					&& current_user_can('upload_files');
+			},
+		]);
+	}
+
+	public function enqueueFrontendScript()
+	{
+		if (!is_user_logged_in() || is_admin() || !is_singular()) {
+			return;
+		}
+
+		$post_id = get_queried_object_id();
+		$post = get_post($post_id);
+
+		if (
+			!$post
+			|| !has_shortcode($post->post_content, 'pt_flickr')
+			|| !current_user_can('edit_post', $post_id)
+			|| !current_user_can('upload_files')
+		) {
+			return;
+		}
+
+		$relative_path = 'assets/dist/scripts/flickr.js';
+		$script_path = pt_must_use_get_instance()->path . $relative_path;
+		$script_url = pt_must_use_get_instance()->url . $relative_path;
+
+		if (!file_exists($script_path)) {
+			return;
+		}
+
+		$asset_path = pt_must_use_get_instance()->path . 'assets/dist/scripts/flickr.asset.php';
+		$asset = file_exists($asset_path)
+			? require $asset_path
+			: ['dependencies' => [], 'version' => filemtime($script_path)];
+
+		wp_enqueue_script('pt-must-use-flickr', $script_url, $asset['dependencies'], $asset['version'], true);
+		wp_localize_script('pt-must-use-flickr', 'ptFlickrConfig', [
+			'endpoint' => esc_url_raw(rest_url('mhm/v1/flickr/convert')),
+			'nonce' => wp_create_nonce('wp_rest'),
+			'postId' => (int) $post_id,
+		]);
+	}
+
+	private function findImagePath($filename)
+	{
+		$upload_dir = wp_upload_dir();
+		$directory = $upload_dir['basedir'];
+
+		if (!is_dir($directory)) {
+			return false;
+		}
+
+		$iterator = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS)
+		);
+		$filepaths = [];
+
+		foreach ($iterator as $fileinfo) {
+			if (
+				!$fileinfo->isFile()
+				|| !preg_match('/\.(jpg|jpeg|png|gif|webp)$/i', $fileinfo->getFilename())
+				|| strpos($fileinfo->getFilename(), $filename) !== 0
+				|| preg_match('/[0-9]+x[0-9]+/i', $fileinfo->getFilename())
+			) {
+				continue;
+			}
+
+			$image_size = getimagesize($fileinfo->getPathname());
+
+			if ($image_size) {
+				$filepaths["w{$image_size[0]}"] = $fileinfo->getPathname();
+			}
+		}
+
+		if (empty($filepaths)) {
+			return false;
+		}
+
+		ksort($filepaths);
+
+		return array_values($filepaths)[0];
 	}
 
 	/**
@@ -63,50 +162,32 @@ class Flickr
 
 		if ((int) $atts['id']) {
 
-			$filename = $atts['id'];
 			$transient_key = $this->transientKey($atts);
 
 			$html = get_transient($transient_key);
 
-			if (!empty($html) && !is_user_logged_in()) {
+			if (!empty($html) && (!is_user_logged_in() || !is_admin())) {
 				return $html;
 			}
 
-			$upload_dir = wp_upload_dir();
-			$directory = $upload_dir['basedir'];
+			$file_path = $this->findImagePath($atts['id']);
 
-			$iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory));
-			$filepaths = [];
-
-			foreach ($iterator as $fileinfo) {
-
-				if (!preg_match('/\.(jpg|jpeg|png|gif|webp)$/i', $fileinfo->getFilename())) {
-					continue;
-				}
-
-				$file_name = $fileinfo->getFilename();
-
-				if ($fileinfo->isFile() && strpos($file_name, $filename) === 0 && !preg_match('/[0-9]+x[0-9]+/i', $file_name)) {
-					$image_size = getimagesize($fileinfo->getPathname());
-					$filepaths["w{$image_size[0]}"] = $fileinfo->getPathname();
-				}
-			}
-
-			if (empty($filepaths)) {
+			if (!$file_path) {
 				return PHP_EOL . "<!-- pt_flickr: No matching file found for the ID {$atts['id']} -->" . PHP_EOL;
 			}
 
-			ksort($filepaths);
-			$file_url = str_replace($directory, $upload_dir['baseurl'], array_values($filepaths)[0]);
+			$upload_dir = wp_upload_dir();
+			$file_url = str_replace($upload_dir['basedir'], $upload_dir['baseurl'], $file_path);
 
-			$align = !empty($atts['align'] ?? '') ? " align{$atts['align']}" : '';
+			$align = !empty($atts['align'] ?? '') ? ' align' . sanitize_html_class($atts['align']) : '';
 
 			$html = sprintf(
-				'<figure class="pt_flickr__figure%1$s"><img class="pt_flickr__image" src="%2$s" alt="%3$s" />%4$s</figure>',
+				'<figure class="pt_flickr__figure%1$s" data-pt-flickr-attributes="%2$s"><img class="pt_flickr__image" src="%3$s" alt="%4$s" />%5$s</figure>',
 				$align,
-				$file_url,
-				str_replace('"', '&quot;', $atts['caption'] ?? ''),
-				!empty($atts['caption'] ?? '') ? '<figcaption class="pt_flickr__caption">' . str_replace('"', '&quot;', $atts['caption']) . '</figcaption>' : ''
+				esc_attr(wp_json_encode($atts)),
+				esc_url($file_url),
+				esc_attr($atts['caption'] ?? ''),
+				!empty($atts['caption'] ?? '') ? '<figcaption class="pt_flickr__caption">' . esc_html($atts['caption']) . '</figcaption>' : ''
 			);
 
 			// Only reached when a matching file was found. Same key as the lookup above.
@@ -207,5 +288,219 @@ class Flickr
 
 			return $html;
 		}
+	}
+
+	public function restConvertShortcode(WP_REST_Request $request)
+	{
+		$post_id = absint($request->get_param('post_id'));
+		$attributes = $request->get_param('attributes');
+
+		if (
+			!$post_id
+			|| !is_array($attributes)
+			|| !isset($attributes['id'])
+			|| !is_scalar($attributes['id'])
+		) {
+			return new WP_Error('invalid_flickr_request', 'A post and shortcode attributes are required.', ['status' => 400]);
+		}
+
+		$atts = $this->normaliseAtts($attributes);
+
+		foreach ($atts as $attribute) {
+			if (!is_scalar($attribute) && $attribute !== null) {
+				return new WP_Error('invalid_flickr_request', 'Shortcode attributes must be scalar values.', ['status' => 400]);
+			}
+		}
+
+		$atts['id'] = sanitize_file_name((string) $atts['id']);
+
+		if (!$atts['id'] || !preg_match('/^[A-Za-z0-9_-]+$/', $atts['id'])) {
+			return new WP_Error('invalid_flickr_id', 'The shortcode image ID is invalid.', ['status' => 400]);
+		}
+
+		$post = get_post($post_id);
+
+		if (!$post || !has_shortcode($post->post_content, 'pt_flickr')) {
+			return new WP_Error('flickr_shortcode_not_found', 'The post no longer contains this shortcode.', ['status' => 404]);
+		}
+
+		if (!$this->hasStandaloneShortcodeBlock(parse_blocks($post->post_content), $atts)) {
+			return new WP_Error('flickr_shortcode_block_not_found', 'The matching shortcode must be in a standalone block.', ['status' => 400]);
+		}
+
+		$file_path = $this->findImagePath($atts['id']);
+
+		if (!$file_path) {
+			return new WP_Error('flickr_image_not_found', 'No matching image file was found.', ['status' => 404]);
+		}
+
+		$filetype = wp_check_filetype(basename($file_path));
+
+		if (empty($filetype['type'])) {
+			return new WP_Error('flickr_image_type_invalid', 'The image file type is not supported.', ['status' => 400]);
+		}
+
+		require_once ABSPATH . 'wp-admin/includes/image.php';
+
+		$attachment_id = wp_insert_attachment([
+			'post_mime_type' => $filetype['type'],
+			'post_title' => sanitize_text_field($atts['title'] ?: pathinfo($file_path, PATHINFO_FILENAME)),
+			'post_content' => sanitize_text_field($atts['caption']),
+			'post_status' => 'inherit',
+		], $file_path, $post_id, true);
+
+		if (is_wp_error($attachment_id)) {
+			return $attachment_id;
+		}
+
+		$metadata = wp_generate_attachment_metadata($attachment_id, $file_path);
+
+		if (!is_array($metadata) || empty($metadata)) {
+			return new WP_Error('flickr_attachment_metadata_failed', 'The media library entry could not be generated.', ['status' => 500]);
+		}
+
+		if (false === wp_update_attachment_metadata($attachment_id, $metadata)) {
+			return new WP_Error('flickr_attachment_metadata_failed', 'The media library entry metadata could not be saved.', ['status' => 500]);
+		}
+
+		$image_url = wp_get_attachment_url($attachment_id);
+
+		if (!$image_url) {
+			return new WP_Error('flickr_attachment_url_missing', 'The media library entry has no image URL.', ['status' => 500]);
+		}
+
+		$image_block = $this->createImageBlock($attachment_id, $image_url, $atts);
+		$updated_content = $this->replaceShortcodeBlock($post->post_content, $atts, $image_block);
+
+		if (is_wp_error($updated_content)) {
+			return $updated_content;
+		}
+
+		$updated_post_id = wp_update_post([
+			'ID' => $post_id,
+			'post_content' => $updated_content,
+		], true);
+
+		if (is_wp_error($updated_post_id)) {
+			return $updated_post_id;
+		}
+
+		return rest_ensure_response([
+			'attachment_id' => $attachment_id,
+			'html' => render_block($image_block),
+		]);
+	}
+
+	private function createImageBlock($attachment_id, $image_url, array $atts)
+	{
+		$alt = esc_attr($atts['caption']);
+		$figure_class = 'wp-block-image';
+
+		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
+			$figure_class .= ' align' . $atts['align'];
+		}
+
+		$figure_class .= ' size-full';
+		$caption = !empty($atts['caption'])
+			? '<figcaption class="wp-element-caption">' . esc_html($atts['caption']) . '</figcaption>'
+			: '';
+		$html = sprintf(
+			'<figure class="%1$s"><a href="%2$s"><img src="%2$s" alt="%3$s" class="wp-image-%4$d"/></a>%5$s</figure>',
+			$figure_class,
+			esc_url($image_url),
+			$alt,
+			$attachment_id,
+			$caption
+		);
+		$attributes = [
+			'id' => (int) $attachment_id,
+			'sizeSlug' => 'full',
+			'linkDestination' => 'media',
+			'href' => esc_url($image_url),
+			'alt' => $atts['caption'],
+		];
+
+		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
+			$attributes['align'] = $atts['align'];
+		}
+
+		return [
+			'blockName' => 'core/image',
+			'attrs' => $attributes,
+			'innerBlocks' => [],
+			'innerHTML' => $html,
+			'innerContent' => [$html],
+		];
+	}
+
+	private function replaceShortcodeBlock($content, array $atts, array $image_block)
+	{
+		$blocks = parse_blocks($content);
+		$replaced = false;
+		$blocks = $this->replaceShortcodeInBlocks($blocks, $atts, $image_block, $replaced);
+
+		if (!$replaced) {
+			return new WP_Error('flickr_shortcode_block_not_found', 'The matching shortcode must be in a standalone block.', ['status' => 400]);
+		}
+
+		return serialize_blocks($blocks);
+	}
+
+	private function hasStandaloneShortcodeBlock(array $blocks, array $atts)
+	{
+		foreach ($blocks as $block) {
+			if (isset($block['innerHTML']) && $this->isStandaloneShortcodeBlock($block, $atts)) {
+				return true;
+			}
+
+			if (!empty($block['innerBlocks']) && $this->hasStandaloneShortcodeBlock($block['innerBlocks'], $atts)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private function replaceShortcodeInBlocks(array $blocks, array $atts, array $image_block, &$replaced)
+	{
+		foreach ($blocks as &$block) {
+			if ($replaced) {
+				break;
+			}
+
+			if (!empty($block['innerBlocks'])) {
+				$block['innerBlocks'] = $this->replaceShortcodeInBlocks($block['innerBlocks'], $atts, $image_block, $replaced);
+			}
+
+			if ($replaced || !isset($block['innerHTML']) || !$this->isStandaloneShortcodeBlock($block, $atts)) {
+				continue;
+			}
+
+			$block = $image_block;
+			$replaced = true;
+		}
+
+		unset($block);
+
+		return $blocks;
+	}
+
+	private function isStandaloneShortcodeBlock(array $block, array $atts)
+	{
+		$shortcode_pattern = '/' . get_shortcode_regex(['pt_flickr']) . '/';
+
+		if (!preg_match_all($shortcode_pattern, $block['innerHTML'], $matches, PREG_SET_ORDER) || count($matches) !== 1) {
+			return false;
+		}
+
+		$candidate_atts = $this->normaliseAtts(shortcode_parse_atts($matches[0][3]) ?: []);
+
+		if ($candidate_atts !== $atts) {
+			return false;
+		}
+
+		$remainder = trim(str_replace($matches[0][0], '', $block['innerHTML']));
+
+		return trim(strip_tags($remainder)) === '';
 	}
 }
