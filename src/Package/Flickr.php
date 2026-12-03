@@ -13,7 +13,6 @@ class Flickr
 		add_shortcode('pt_flickr', [$this, 'shortcode']);
 		add_action('save_post', [$this, 'clearTransients'], 10, 2);
 		add_action('rest_api_init', [$this, 'registerRestRoute']);
-		add_action('wp_enqueue_scripts', [$this, 'enqueueFrontendScript']);
 		add_action('admin_menu', [$this, 'addToolsPage']);
 	}
 
@@ -242,45 +241,6 @@ class Flickr
 		]);
 	}
 
-	public function enqueueFrontendScript()
-	{
-		if (!is_user_logged_in() || is_admin() || !is_singular()) {
-			return;
-		}
-
-		$post_id = get_queried_object_id();
-		$post = get_post($post_id);
-
-		if (
-			!$post
-			|| !has_shortcode($post->post_content, 'pt_flickr')
-			|| !current_user_can('edit_post', $post_id)
-			|| !current_user_can('upload_files')
-		) {
-			return;
-		}
-
-		$relative_path = 'assets/dist/scripts/flickr.js';
-		$script_path = pt_must_use_get_instance()->path . $relative_path;
-		$script_url = pt_must_use_get_instance()->url . $relative_path;
-
-		if (!file_exists($script_path)) {
-			return;
-		}
-
-		$asset_path = pt_must_use_get_instance()->path . 'assets/dist/scripts/flickr.asset.php';
-		$asset = file_exists($asset_path)
-			? require $asset_path
-			: ['dependencies' => [], 'version' => filemtime($script_path)];
-
-		wp_enqueue_script('pt-must-use-flickr', $script_url, $asset['dependencies'], $asset['version'], true);
-		wp_localize_script('pt-must-use-flickr', 'ptFlickrConfig', [
-			'endpoint' => esc_url_raw(rest_url('mhm/v1/flickr/convert')),
-			'nonce' => wp_create_nonce('wp_rest'),
-			'postId' => (int) $post_id,
-		]);
-	}
-
 	/**
 	 * Return the ID of an existing media library entry for this file, if any,
 	 * so that converting the same image twice doesn't create a duplicate.
@@ -399,9 +359,8 @@ class Flickr
 			$align = !empty($atts['align'] ?? '') ? ' align' . sanitize_html_class($atts['align']) : '';
 
 			$html = sprintf(
-				'<figure class="pt_flickr__figure%1$s" data-pt-flickr-attributes="%2$s"><img class="pt_flickr__image" src="%3$s" alt="%4$s" />%5$s</figure>',
+				'<figure class="pt_flickr__figure%1$s"><img class="pt_flickr__image" src="%2$s" alt="%3$s" />%4$s</figure>',
 				$align,
-				esc_attr(wp_json_encode($atts)),
 				esc_url($file_url),
 				esc_attr($atts['caption'] ?? ''),
 				!empty($atts['caption'] ?? '') ? '<figcaption class="pt_flickr__caption">' . esc_html($atts['caption']) . '</figcaption>' : ''
@@ -609,7 +568,6 @@ class Flickr
 		return rest_ensure_response([
 			'attachment_id' => $attachment_id,
 			'thumbnail_url' => wp_get_attachment_image_url($attachment_id, 'thumbnail') ?: $image_url,
-			'html' => render_block($image_block),
 		]);
 	}
 
