@@ -17,6 +17,198 @@ class Flickr
 		add_action('save_post', [$this, 'clearTransients'], 10, 2);
 		add_action('rest_api_init', [$this, 'registerRestRoute']);
 		add_action('wp_enqueue_scripts', [$this, 'enqueueFrontendScript']);
+		add_action('admin_menu', [$this, 'addToolsPage']);
+	}
+
+	public function addToolsPage()
+	{
+		$hook_suffix = add_management_page(
+			'Convert Flickr shortcodes',
+			'Flickr shortcodes',
+			'edit_others_posts',
+			'pt-flickr-convert',
+			[$this, 'renderToolsPage']
+		);
+
+		if ($hook_suffix) {
+			add_action("admin_print_scripts-{$hook_suffix}", [$this, 'enqueueToolsScript']);
+		}
+	}
+
+	public function enqueueToolsScript()
+	{
+		$relative_path = 'assets/dist/scripts/flickr-bulk.js';
+		$script_path = pt_must_use_get_instance()->path . $relative_path;
+
+		if (!file_exists($script_path)) {
+			return;
+		}
+
+		$asset_path = pt_must_use_get_instance()->path . 'assets/dist/scripts/flickr-bulk.asset.php';
+		$asset = file_exists($asset_path)
+			? require $asset_path
+			: ['dependencies' => [], 'version' => filemtime($script_path)];
+
+		wp_enqueue_script('pt-must-use-flickr-bulk', pt_must_use_get_instance()->url . $relative_path, $asset['dependencies'], $asset['version'], true);
+		wp_localize_script('pt-must-use-flickr-bulk', 'ptFlickrBulkConfig', [
+			'endpoint' => esc_url_raw(rest_url('mhm/v1/flickr/convert')),
+			'nonce' => wp_create_nonce('wp_rest'),
+		]);
+	}
+
+	/**
+	 * Every [pt_flickr] shortcode in posts which aren't revisions or in the bin,
+	 * with whether it can be converted to an image block automatically.
+	 */
+	private function findShortcodesForTools()
+	{
+		global $wpdb;
+
+		$posts = $wpdb->get_results($wpdb->prepare(
+			"SELECT ID, post_title, post_status, post_content FROM {$wpdb->posts}
+			WHERE post_content LIKE %s
+			AND post_type NOT IN ('revision', 'oembed_cache', 'customize_changeset')
+			AND post_status NOT IN ('trash', 'auto-draft', 'inherit')
+			ORDER BY post_date DESC",
+			'%' . $wpdb->esc_like('[pt_flickr') . '%'
+		));
+
+		$shortcode_pattern = '/' . get_shortcode_regex(['pt_flickr']) . '/';
+		$rows = [];
+
+		foreach ($posts as $post) {
+			if (!current_user_can('edit_post', $post->ID)) {
+				continue;
+			}
+
+			preg_match_all($shortcode_pattern, $post->post_content, $matches, PREG_SET_ORDER);
+
+			if (empty($matches)) {
+				continue;
+			}
+
+			$blocks = parse_blocks($post->post_content);
+
+			foreach ($matches as $match) {
+				// Skip escaped shortcodes like [[pt_flickr]].
+				if ($match[1] === '[' && $match[6] === ']') {
+					continue;
+				}
+
+				$atts = $this->normaliseAtts(shortcode_parse_atts($match[3]) ?: []);
+
+				if (!$atts['id']) {
+					$status = 'tags';
+				} elseif (!preg_match('/^[A-Za-z0-9_-]+$/', (string) $atts['id'])) {
+					$status = 'invalid';
+				} elseif (!$this->hasStandaloneShortcodeBlock($blocks, $atts)) {
+					$status = 'not_standalone';
+				} else {
+					$status = 'ready';
+				}
+
+				$rows[] = [
+					'post' => $post,
+					'shortcode' => $match[0],
+					'atts' => $atts,
+					'status' => $status,
+				];
+			}
+		}
+
+		return $rows;
+	}
+
+	public function renderToolsPage()
+	{
+		$rows = $this->findShortcodesForTools();
+		$ready_count = count(array_filter($rows, fn($row) => $row['status'] === 'ready'));
+		$post_count = count(array_unique(array_map(fn($row) => $row['post']->ID, $rows)));
+		$status_labels = [
+			'ready' => 'Ready',
+			'not_standalone' => 'Not in a block of its own: convert by hand',
+			'tags' => 'Tag list: not converted',
+			'invalid' => 'Image ID is not valid',
+		];
+?>
+		<div class="wrap">
+			<h1>Convert Flickr shortcodes</h1>
+			<p>
+				Replaces each <code>[pt_flickr]</code> shortcode with an image block, adding the image to the media library
+				if it isn't there already. Only shortcodes which are in a block of their own can be converted here.
+			</p>
+			<p>
+				<?php printf(
+					'%1$d shortcodes in %2$d posts. %3$d can be converted.',
+					count($rows),
+					$post_count,
+					$ready_count
+				); ?>
+			</p>
+
+			<?php if ($ready_count) { ?>
+				<p>
+					<button type="button" class="button button-primary" data-pt-flickr-bulk-start disabled>Convert selected shortcodes</button>
+					<button type="button" class="button" data-pt-flickr-bulk-stop hidden>Stop</button>
+					<span data-pt-flickr-bulk-progress aria-live="polite"></span>
+				</p>
+			<?php } ?>
+
+			<?php if ($rows) { ?>
+				<table class="wp-list-table widefat striped">
+					<thead>
+						<tr>
+							<td class="manage-column check-column">
+								<?php if ($ready_count) { ?>
+									<input type="checkbox" id="pt-flickr-bulk-select-all" data-pt-flickr-bulk-select-all>
+									<label for="pt-flickr-bulk-select-all" class="screen-reader-text">Select all ready shortcodes</label>
+								<?php } ?>
+							</td>
+							<th scope="col">Post</th>
+							<th scope="col">Shortcode</th>
+							<th scope="col">Status</th>
+							<th scope="col" style="width: 160px">Preview</th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php foreach ($rows as $index => $row) {
+							$post = $row['post'];
+							$title = $post->post_title !== '' ? $post->post_title : '(no title)';
+							$checkbox_id = "pt-flickr-bulk-{$index}";
+						?>
+							<tr
+								<?php if ($row['status'] === 'ready') { ?>
+									data-pt-flickr-bulk-row
+									data-post-id="<?php echo (int) $post->ID; ?>"
+									data-attributes="<?php echo esc_attr(wp_json_encode($row['atts'])); ?>"
+								<?php } ?>>
+								<th scope="row" class="check-column">
+									<?php if ($row['status'] === 'ready') { ?>
+										<input type="checkbox" id="<?php echo esc_attr($checkbox_id); ?>" data-pt-flickr-bulk-select>
+										<label for="<?php echo esc_attr($checkbox_id); ?>" class="screen-reader-text">
+											<?php echo esc_html(sprintf('Select %1$s in “%2$s”', $row['shortcode'], $title)); ?>
+										</label>
+									<?php } ?>
+								</th>
+								<td>
+									<a href="<?php echo esc_url(get_edit_post_link($post->ID)); ?>"><?php echo esc_html($title); ?></a>
+									<?php if ($post->post_status !== 'publish') { ?>
+										— <?php echo esc_html($post->post_status); ?>
+									<?php } ?>
+									<br><a href="<?php echo esc_url(get_permalink($post->ID)); ?>">View</a>
+								</td>
+								<td><code><?php echo esc_html($row['shortcode']); ?></code></td>
+								<td data-pt-flickr-bulk-status><?php echo esc_html($status_labels[$row['status']]); ?></td>
+								<td data-pt-flickr-bulk-preview></td>
+							</tr>
+						<?php } ?>
+					</tbody>
+				</table>
+			<?php } else { ?>
+				<p>No posts contain the shortcode.</p>
+			<?php } ?>
+		</div>
+<?php
 	}
 
 	private function normaliseAtts($atts)
@@ -408,6 +600,7 @@ class Flickr
 
 		return rest_ensure_response([
 			'attachment_id' => $attachment_id,
+			'thumbnail_url' => wp_get_attachment_image_url($attachment_id, 'thumbnail') ?: $image_url,
 			'html' => render_block($image_block),
 		]);
 	}
