@@ -91,6 +91,24 @@ class Flickr
 		]);
 	}
 
+	/**
+	 * Return the ID of an existing media library entry for this file, if any,
+	 * so that converting the same image twice doesn't create a duplicate.
+	 */
+	private function findAttachmentForFile($file_path)
+	{
+		$attachment_ids = get_posts([
+			'post_type' => 'attachment',
+			'post_status' => 'inherit',
+			'numberposts' => 1,
+			'fields' => 'ids',
+			'meta_key' => '_wp_attached_file',
+			'meta_value' => _wp_relative_upload_path($file_path),
+		]);
+
+		return $attachment_ids ? (int) $attachment_ids[0] : 0;
+	}
+
 	private function findImagePath($filename)
 	{
 		$upload_dir = wp_upload_dir();
@@ -342,25 +360,28 @@ class Flickr
 
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 
-		$attachment_id = wp_insert_attachment([
-			'post_mime_type' => $filetype['type'],
-			'post_title' => sanitize_text_field($atts['title'] ?: pathinfo($file_path, PATHINFO_FILENAME)),
-			'post_content' => sanitize_text_field($atts['caption']),
-			'post_status' => 'inherit',
-		], $file_path, $post_id, true);
+		$attachment_id = $this->findAttachmentForFile($file_path);
 
-		if (is_wp_error($attachment_id)) {
-			return $attachment_id;
-		}
+		if (!$attachment_id) {
+			$attachment_id = wp_insert_attachment([
+				'post_mime_type' => $filetype['type'],
+				'post_title' => sanitize_text_field($atts['title'] ?: pathinfo($file_path, PATHINFO_FILENAME)),
+				'post_content' => sanitize_text_field($atts['caption']),
+				'post_status' => 'inherit',
+			], $file_path, $post_id, true);
 
-		$metadata = wp_generate_attachment_metadata($attachment_id, $file_path);
+			if (is_wp_error($attachment_id)) {
+				return $attachment_id;
+			}
 
-		if (!is_array($metadata) || empty($metadata)) {
-			return new WP_Error('flickr_attachment_metadata_failed', 'The media library entry could not be generated.', ['status' => 500]);
-		}
+			// wp_generate_attachment_metadata() also saves the metadata, so
+			// there is no need to call wp_update_attachment_metadata() after it.
+			$metadata = wp_generate_attachment_metadata($attachment_id, $file_path);
 
-		if (false === wp_update_attachment_metadata($attachment_id, $metadata)) {
-			return new WP_Error('flickr_attachment_metadata_failed', 'The media library entry metadata could not be saved.', ['status' => 500]);
+			if (!is_array($metadata) || empty($metadata)) {
+				wp_delete_attachment($attachment_id, true);
+				return new WP_Error('flickr_attachment_metadata_failed', 'The media library entry could not be generated.', ['status' => 500]);
+			}
 		}
 
 		$image_url = wp_get_attachment_url($attachment_id);
