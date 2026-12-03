@@ -2,9 +2,6 @@
 
 namespace PT\MustUse\Package;
 
-use FilesystemIterator;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 use WP_Error;
 use WP_REST_Request;
 
@@ -311,25 +308,34 @@ class Flickr
 			return false;
 		}
 
-		$iterator = new RecursiveIteratorIterator(
-			new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS)
-		);
+		$filename = trim((string) $filename);
+
+		// The name goes into a glob pattern, so it mustn't contain wildcards.
+		if (!preg_match('/^[A-Za-z0-9_-]+$/', $filename)) {
+			return false;
+		}
+
+		// Walking the whole uploads folder (over 250,000 files) takes longer
+		// than PHP's time limit. The Flickr images are all in folders like
+		// flickr/2068/ or 2019/01/, so only look up to two folders deep.
+		$candidates = glob("{$directory}/{,*/,*/*/}{$filename}*", GLOB_BRACE) ?: [];
 		$filepaths = [];
 
-		foreach ($iterator as $fileinfo) {
+		foreach ($candidates as $candidate) {
+			$basename = basename($candidate);
+
 			if (
-				!$fileinfo->isFile()
-				|| !preg_match('/\.(jpg|jpeg|png|gif|webp)$/i', $fileinfo->getFilename())
-				|| strpos($fileinfo->getFilename(), $filename) !== 0
-				|| preg_match('/[0-9]+x[0-9]+/i', $fileinfo->getFilename())
+				!is_file($candidate)
+				|| !preg_match('/\.(jpg|jpeg|png|gif|webp)$/i', $basename)
+				|| preg_match('/[0-9]+x[0-9]+/i', $basename)
 			) {
 				continue;
 			}
 
-			$image_size = getimagesize($fileinfo->getPathname());
+			$image_size = getimagesize($candidate);
 
 			if ($image_size) {
-				$filepaths["w{$image_size[0]}"] = $fileinfo->getPathname();
+				$filepaths["w{$image_size[0]}"] = $candidate;
 			}
 		}
 
