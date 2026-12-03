@@ -48,6 +48,10 @@
                 "y": 0.5
             }
         },
+        "useMediaFocusPoint": {
+            "type": "boolean",
+            "default": false
+        },
         "imageSize": {
             "type": "string",
             "default": "large"

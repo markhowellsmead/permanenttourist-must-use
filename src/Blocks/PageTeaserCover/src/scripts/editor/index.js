@@ -29,6 +29,7 @@ registerBlockType(block_name, {
             aspectRatioLargeDesktop,
             aspectRatioXLargeDesktop,
             focalPoint,
+            useMediaFocusPoint,
             imageSize,
             innerConstraint,
             linkText,
@@ -270,21 +271,44 @@ registerBlockType(block_name, {
                             pageData &&
                             pageData?.featured_image?.media_details?.sizes?.[imageSize]
                                 ?.source_url && (
-                                <PanelRow>
-                                    <FocalPointPicker
-                                        label={_x(
-                                            'Image focal point',
-                                            'Block setting',
-                                            'pt-must-use'
-                                        )}
-                                        url={
-                                            pageData.featured_image.media_details.sizes?.[imageSize]
-                                                .source_url
-                                        }
-                                        value={focalPoint}
-                                        onChange={focalPoint => setAttributes({ focalPoint })}
-                                    />
-                                </PanelRow>
+                                <>
+                                    <PanelRow>
+                                        <ToggleControl
+                                            label={_x(
+                                                'Use media library default',
+                                                'Block setting',
+                                                'pt-must-use'
+                                            )}
+                                            help={_x(
+                                                'Use the focus point set on each image in the media library. The focal point below is used for images which have none.',
+                                                'Block setting help',
+                                                'pt-must-use'
+                                            )}
+                                            checked={!!useMediaFocusPoint}
+                                            onChange={() =>
+                                                setAttributes({
+                                                    useMediaFocusPoint: !useMediaFocusPoint,
+                                                })
+                                            }
+                                        />
+                                    </PanelRow>
+                                    <PanelRow>
+                                        <FocalPointPicker
+                                            label={_x(
+                                                'Image focal point',
+                                                'Block setting',
+                                                'pt-must-use'
+                                            )}
+                                            url={
+                                                pageData.featured_image.media_details.sizes?.[
+                                                    imageSize
+                                                ].source_url
+                                            }
+                                            value={focalPoint}
+                                            onChange={focalPoint => setAttributes({ focalPoint })}
+                                        />
+                                    </PanelRow>
+                                </>
                             )}
                     </PanelBody>
                 </InspectorControls>
@@ -345,7 +369,14 @@ registerBlockType(block_name, {
                                 </div>
                             </div>
                             <Image
-                                props={{ classNameBase, postId, pageData, imageSize, focalPoint }}
+                                props={{
+                                    classNameBase,
+                                    postId,
+                                    pageData,
+                                    imageSize,
+                                    focalPoint,
+                                    useMediaFocusPoint,
+                                }}
                             />
                         </div>
                     )}

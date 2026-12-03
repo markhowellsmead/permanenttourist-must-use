@@ -463,6 +463,8 @@ class Photo
 		$featured_image['caption'] = $image->post_excerpt;
 		$featured_image['description'] = $image->post_content;
 		$featured_image['media_type'] = wp_attachment_is_image($image_id) ? 'image' : 'file';
+		// Set with the Media Focus Point plugin. Used by the Page teaser cover block's editor preview.
+		$featured_image['focus_point'] = \PT\MustUse\Package\Media::focusPoint($image_id);
 		$featured_image['media_details'] = wp_get_attachment_metadata($image_id);
 
 		// Include "full" so that blocks using the original size (e.g. Page teaser cover) get a preview image.

@@ -2,6 +2,8 @@
 
 namespace PT\MustUse\Blocks\PageTeaserCover;
 
+use PT\MustUse\Package\Media;
+
 // "inherit" follows the surrounding query (Query Loop, Advanced Query Loop).
 // A post chosen explicitly in the block takes precedence over the context.
 $postType = $attributes['postType'] ?? 'inherit';
@@ -29,13 +31,22 @@ $classNameBase = wp_get_block_default_classname($block->name);
 
 $outerStyles = Block::outerStylesCalcString($attributes);
 
-$objectPosition = 'center center';
+$thumbnailId = (int) get_post_thumbnail_id($postId);
+
+// The block's own focal point is used, unless "Use media library default" is
+// on: then the focus point set on the image with the Media Focus Point plugin
+// is used, and the block's focal point only for images which have none.
+$blockFocusPoint = 'center center';
 $focalPoint = $attributes['focalPoint'] ?? null;
-if ($focalPoint) {
-	$x = $focalPoint['x'] * 100;
-	$y = $focalPoint['y'] * 100;
-	$objectPosition = "{$x}% {$y}%";
+if (is_array($focalPoint) && isset($focalPoint['x'], $focalPoint['y'])) {
+	$x = round((float) $focalPoint['x'] * 100, 2);
+	$y = round((float) $focalPoint['y'] * 100, 2);
+	$blockFocusPoint = "{$x}% {$y}%";
 }
+
+$objectPosition = !empty($attributes['useMediaFocusPoint'])
+	? (Media::focusPoint($thumbnailId) ?: $blockFocusPoint)
+	: $blockFocusPoint;
 
 $outerClasses = [];
 
@@ -50,7 +61,8 @@ if (!empty($innerStyles)) {
 	$innerStyles = 'style="' . $innerStyles . '"';
 }
 
-$image = wp_get_attachment_image(get_post_thumbnail_id($postId), $imageSize, false, ['class' => "{$classNameBase}__image", 'style' => "object-position: {$objectPosition};"]);
+$image = wp_get_attachment_image($thumbnailId, $imageSize, false, ['class' => "{$classNameBase}__image"]);
+$image = Media::withObjectPosition($image, $objectPosition);
 
 if (!empty($image)) {
 	$image = sprintf(

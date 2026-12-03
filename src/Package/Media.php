@@ -15,6 +15,13 @@ class Media
 {
 
 	const META_KEY = 'video_ref';
+
+	/**
+	 * Where the Media Focus Point plugin stores an image's focus point,
+	 * as a CSS position like "50% 38%".
+	 */
+	const FOCUS_POINT_META_KEY = 'bg_pos_desktop';
+
 	private $wide_aspectratio = 2;
 	private $film_aspectratio = 1.7;
 	private $xwide_aspectratio = 2.25;
@@ -31,6 +38,57 @@ class Media
 		add_filter('wp_get_loading_optimization_attributes', [$this, 'removeAsyncDecoding']);
 		add_action("wplr_update_folder", [$this, 'flushCacheOnUpdateLightroom']);
 		add_action("wplr_update_gallery", [$this, 'flushCacheOnUpdateLightroom']);
+	}
+
+	/**
+	 * The focus point set on an image with the Media Focus Point plugin, as a
+	 * CSS position like "50% 38%", or an empty string if none is set.
+	 *
+	 * Like the plugin itself, the centre ("50% 50%") counts as not set.
+	 */
+	public static function focusPoint(int $attachment_id): string
+	{
+		if (!$attachment_id) {
+			return '';
+		}
+
+		$position = trim((string) get_post_meta($attachment_id, self::FOCUS_POINT_META_KEY, true));
+
+		if (!preg_match('/^\d{1,3}(\.\d+)?% \d{1,3}(\.\d+)?%$/', $position) || $position === '50% 50%') {
+			return '';
+		}
+
+		return $position;
+	}
+
+	/**
+	 * Set the object-position of the first <img> in some HTML, replacing any
+	 * object-position it already has (e.g. the one Media Focus Point adds)
+	 * and keeping its other inline styles.
+	 */
+	public static function withObjectPosition(string $html, string $position): string
+	{
+		if ($position === '') {
+			return $html;
+		}
+
+		$processor = new \WP_HTML_Tag_Processor($html);
+
+		if (!$processor->next_tag('img')) {
+			return $html;
+		}
+
+		// Keep every declaration apart from object-position, however often it occurs.
+		$declarations = array_filter(
+			array_map('trim', explode(';', (string) $processor->get_attribute('style'))),
+			fn($declaration) => $declaration !== '' && !preg_match('/^object-position\s*:/i', $declaration)
+		);
+		$declarations[] = "object-position: {$position}";
+
+		$processor->set_attribute('style', implode('; ', $declarations) . ';');
+		$processor->add_class('media-focus-point');
+
+		return $processor->get_updated_html();
 	}
 
 	public function addImageSizes()
