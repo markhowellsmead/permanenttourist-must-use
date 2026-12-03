@@ -14,6 +14,10 @@ class Flickr
 		add_action('save_post', [$this, 'clearTransients'], 10, 2);
 		add_action('rest_api_init', [$this, 'registerRestRoute']);
 		add_action('admin_menu', [$this, 'addToolsPage']);
+
+		if (defined('WP_CLI') && WP_CLI) {
+			\WP_CLI::add_command('mhm flickr', new \PT\MustUse\CLI\FlickrShortcodes($this));
+		}
 	}
 
 	public function addToolsPage()
@@ -55,8 +59,12 @@ class Flickr
 	/**
 	 * Every [pt_flickr] shortcode in posts which aren't revisions or in the bin,
 	 * with whether it can be converted to an image block automatically.
+	 *
+	 * @param int[] $post_ids Only look in these posts. All posts if empty.
+	 * @param bool $check_capability Leave out posts the current user can't edit.
+	 *                               WP-CLI runs without a user, so it passes false.
 	 */
-	private function findShortcodesForTools()
+	public function findShortcodes(array $post_ids = [], $check_capability = true)
 	{
 		global $wpdb;
 
@@ -69,11 +77,16 @@ class Flickr
 			'%' . $wpdb->esc_like('[pt_flickr') . '%'
 		));
 
+		if ($post_ids) {
+			$post_ids = array_map('intval', $post_ids);
+			$posts = array_filter($posts, fn($post) => in_array((int) $post->ID, $post_ids, true));
+		}
+
 		$shortcode_pattern = '/' . get_shortcode_regex(['pt_flickr']) . '/';
 		$rows = [];
 
 		foreach ($posts as $post) {
-			if (!current_user_can('edit_post', $post->ID)) {
+			if ($check_capability && !current_user_can('edit_post', $post->ID)) {
 				continue;
 			}
 
@@ -84,6 +97,7 @@ class Flickr
 			}
 
 			$blocks = parse_blocks($post->post_content);
+			$post_has_blocks = has_blocks($post->post_content);
 
 			foreach ($matches as $match) {
 				// Skip escaped shortcodes like [[pt_flickr]].
@@ -93,7 +107,9 @@ class Flickr
 
 				$atts = $this->normaliseAtts(shortcode_parse_atts($match[3]) ?: []);
 
-				if (!$atts['id']) {
+				if (!$post_has_blocks) {
+					$status = 'classic';
+				} elseif (!$atts['id']) {
 					$status = 'tags';
 				} elseif (!preg_match('/^[A-Za-z0-9_-]+$/', (string) $atts['id'])) {
 					$status = 'invalid';
@@ -117,14 +133,15 @@ class Flickr
 
 	public function renderToolsPage()
 	{
-		$rows = $this->findShortcodesForTools();
+		$rows = $this->findShortcodes();
 		$ready_count = count(array_filter($rows, fn($row) => $row['status'] === 'ready'));
 		$post_count = count(array_unique(array_map(fn($row) => $row['post']->ID, $rows)));
 		$status_labels = [
 			'ready' => 'Ready',
+			'classic' => 'Post has no blocks yet: skipped',
 			'not_standalone' => 'Not in a block of its own: convert by hand',
 			'tags' => 'Tag list: not converted',
-			'invalid' => 'Image ID is not valid',
+			'invalid' => 'Image ID is not valid: skipped',
 		];
 ?>
 		<div class="wrap">
@@ -132,6 +149,7 @@ class Flickr
 			<p>
 				Replaces each <code>[pt_flickr]</code> shortcode with an image block, adding the image to the media library
 				if it isn't there already. Only shortcodes which are in a block of their own can be converted here.
+				Shortcodes in posts which don't contain any blocks yet, and shortcodes with an invalid image ID, are skipped.
 			</p>
 			<p>
 				<?php printf(
@@ -488,9 +506,33 @@ class Flickr
 			}
 		}
 
-		$atts['id'] = sanitize_file_name((string) $atts['id']);
+		$result = $this->convertShortcode($post_id, $atts);
 
-		if (!$atts['id'] || !preg_match('/^[A-Za-z0-9_-]+$/', $atts['id'])) {
+		if (is_wp_error($result)) {
+			return $result;
+		}
+
+		return rest_ensure_response([
+			'attachment_id' => $result['attachment_id'],
+			'thumbnail_url' => wp_get_attachment_image_url($result['attachment_id'], 'thumbnail') ?: $result['image_url'],
+		]);
+	}
+
+	/**
+	 * Replace one [pt_flickr] shortcode in a post with an image block, adding
+	 * the image to the media library unless it's already there.
+	 *
+	 * With $dry_run, every check is made but nothing is saved.
+	 *
+	 * @return array|WP_Error What was done (or would be done), or why it can't be.
+	 */
+	public function convertShortcode($post_id, array $atts, $dry_run = false)
+	{
+		$atts = $this->normaliseAtts($atts);
+		$atts['id'] = (string) $atts['id'];
+
+		// Invalid IDs are skipped, not tidied up: the shortcode must be fixed by hand.
+		if (!preg_match('/^[A-Za-z0-9_-]+$/', $atts['id'])) {
 			return new WP_Error('invalid_flickr_id', 'The shortcode image ID is invalid.', ['status' => 400]);
 		}
 
@@ -498,6 +540,10 @@ class Flickr
 
 		if (!$post || !has_shortcode($post->post_content, 'pt_flickr')) {
 			return new WP_Error('flickr_shortcode_not_found', 'The post no longer contains this shortcode.', ['status' => 404]);
+		}
+
+		if (!has_blocks($post->post_content)) {
+			return new WP_Error('flickr_post_has_no_blocks', 'The post has no blocks yet, so its shortcodes are skipped.', ['status' => 400]);
 		}
 
 		if (!$this->hasStandaloneShortcodeBlock(parse_blocks($post->post_content), $atts)) {
@@ -516,11 +562,36 @@ class Flickr
 			return new WP_Error('flickr_image_type_invalid', 'The image file type is not supported.', ['status' => 400]);
 		}
 
+		$attachment_id = $this->findAttachmentForFile($file_path);
+		$attachment_created = !$attachment_id;
+
+		if ($dry_run) {
+			$upload_dir = wp_upload_dir();
+			$image_url = $attachment_id
+				? wp_get_attachment_url($attachment_id)
+				: str_replace($upload_dir['basedir'], $upload_dir['baseurl'], $file_path);
+
+			// Check that the shortcode can be replaced, without saving anything.
+			$image_block = $this->createImageBlock($attachment_id, $image_url, $atts);
+			$updated_content = $this->replaceShortcodeBlock($post->post_content, $atts, $image_block);
+
+			if (is_wp_error($updated_content)) {
+				return $updated_content;
+			}
+
+			return [
+				'attachment_id' => $attachment_id ?: null,
+				'attachment_created' => $attachment_created,
+				'file_path' => $file_path,
+				'image_url' => $image_url,
+				'caption' => $this->captionText($atts),
+				'align' => $this->alignment($atts),
+			];
+		}
+
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 
-		$attachment_id = $this->findAttachmentForFile($file_path);
-
-		if (!$attachment_id) {
+		if ($attachment_created) {
 			$attachment_id = wp_insert_attachment([
 				'post_mime_type' => $filetype['type'],
 				'post_title' => sanitize_text_field($atts['title'] ?: pathinfo($file_path, PATHINFO_FILENAME)),
@@ -565,10 +636,14 @@ class Flickr
 			return $updated_post_id;
 		}
 
-		return rest_ensure_response([
+		return [
 			'attachment_id' => $attachment_id,
-			'thumbnail_url' => wp_get_attachment_image_url($attachment_id, 'thumbnail') ?: $image_url,
-		]);
+			'attachment_created' => $attachment_created,
+			'file_path' => $file_path,
+			'image_url' => $image_url,
+			'caption' => $this->captionText($atts),
+			'align' => $this->alignment($atts),
+		];
 	}
 
 	/**
