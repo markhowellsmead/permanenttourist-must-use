@@ -624,13 +624,29 @@ class Flickr
 		return '';
 	}
 
+	/**
+	 * The shortcode's align attribute as an image block alignment, or an
+	 * empty string if it isn't one.
+	 */
+	private function alignment(array $atts)
+	{
+		$align = strtolower(trim((string) ($atts['align'] ?? '')));
+
+		if ($align === 'centre') {
+			$align = 'center';
+		}
+
+		return in_array($align, ['left', 'center', 'right', 'wide', 'full'], true) ? $align : '';
+	}
+
 	private function createImageBlock($attachment_id, $image_url, array $atts)
 	{
 		$caption_text = $this->captionText($atts);
+		$align = $this->alignment($atts);
 		$figure_class = 'wp-block-image';
 
-		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
-			$figure_class .= ' align' . $atts['align'];
+		if ($align) {
+			$figure_class .= ' align' . $align;
 		}
 
 		$figure_class .= ' size-full';
@@ -653,16 +669,30 @@ class Flickr
 			'alt' => $caption_text,
 		];
 
-		if (in_array($atts['align'], ['left', 'center', 'right', 'wide', 'full'], true)) {
-			$attributes['align'] = $atts['align'];
+		if ($align) {
+			$attributes['align'] = $align;
 		}
 
-		return [
+		$image_block = [
 			'blockName' => 'core/image',
 			'attrs' => $attributes,
 			'innerBlocks' => [],
 			'innerHTML' => $html,
 			'innerContent' => [$html],
+		];
+
+		if (!in_array($align, ['left', 'right'], true)) {
+			return $image_block;
+		}
+
+		// Wrap a floated image in a group so that it floats within the
+		// content width rather than out at the edge of the page.
+		return [
+			'blockName' => 'core/group',
+			'attrs' => ['layout' => ['type' => 'constrained']],
+			'innerBlocks' => [$image_block],
+			'innerHTML' => '<div class="wp-block-group"></div>',
+			'innerContent' => ['<div class="wp-block-group">', null, '</div>'],
 		];
 	}
 
