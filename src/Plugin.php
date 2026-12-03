@@ -124,7 +124,6 @@ class Plugin
 				Package\AttachmentFromFTPPublish::class,
 				// Package\CLI::class, // Only comment in when in use
 				Package\DarkMode::class,
-				Package\Flickr::class,
 				Package\Gutenberg::class,
 				Package\Footnotes::class,
 				Package\Language::class,
@@ -134,7 +133,6 @@ class Plugin
 				Package\Media::class,
 				//Package\PostMap::class,
 				Package\Navigation::class,
-				Package\Shortcodes::class,
 				// Package\TrackUnregisteredMedia::class,
 				Package\UpdatePostWithExifData::class,
 
