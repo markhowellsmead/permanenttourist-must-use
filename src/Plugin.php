@@ -133,6 +133,7 @@ class Plugin
 				Package\Media::class,
 				//Package\PostMap::class,
 				Package\Navigation::class,
+				Package\ProtectUsedMedia::class,
 				// Package\TrackUnregisteredMedia::class,
 				Package\UpdatePostWithExifData::class,
 
